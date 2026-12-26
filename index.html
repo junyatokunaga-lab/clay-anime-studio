@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>クレイアニメ・スタジオ — 動画をクレイアニメ調MP4に変換</title>
+  <meta name="description" content="アップロードした動画を5段階のクレイアニメ調に変換してMP4形式でダウンロード。ブラウザ内完結処理で、変換終了後に元動画データは自動削除されます。" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c95232'/%3E%3Ccircle cx='12' cy='14' r='2.5' fill='%23fffaf3'/%3E%3Ccircle cx='20' cy='12' r='2.2' fill='%23fffaf3'/%3E%3Ccircle cx='18' cy='20' r='2.2' fill='%23fffaf3'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="studio-header">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3c4.97 0 9 3.58 9 8 0 2.58-1.45 4.86-3.7 6.32-.66.43-.96 1.24-.75 2 .27.97-.55 1.88-1.55 1.68-1.64-.33-2.6-.55-3-.55-4.97 0-9-3.58-9-8s4.03-9.45 9-9.45Z"/>
+          <circle cx="8.5" cy="10.5" r="1.2" fill="currentColor" stroke="none"/>
+          <circle cx="13.5" cy="8.8" r="1.2" fill="currentColor" stroke="none"/>
+          <circle cx="15.8" cy="13" r="1.2" fill="currentColor" stroke="none"/>
+        </svg>
+      </div>
+      <div>
+        <h1>クレイアニメ・スタジオ</h1>
+        <p>動画をクレイアニメ調に変換してMP4書き出し・処理完了後に元動画を自動削除</p>
+      </div>
+    </div>
+    <div class="privacy-badge" id="privacy-status-badge">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        <path d="m9 12 2 2 4-4"/>
+      </svg>
+      <span>端末内処理・変換後に元動画を自動削除</span>
+    </div>
+  </header>
+
+  <main class="studio-main">
+    <!-- Left Column: Upload / Live Preview / Converted MP4 Result -->
+    <section class="stage-column">
+      <!-- 1. Upload Panel -->
+      <div class="panel" id="upload-panel">
+        <div class="section-heading">
+          <h2>1. 動画をアップロード</h2>
+          <span class="meta">MP4 / MOV / WebM 対応</span>
+        </div>
+
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="動画ファイルを選択またはドロップ">
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <h3>ここに動画をドラッグ＆ドロップ</h3>
+          <p>またはファイルを選択してください。変換レベルをプレビューで確認してからMP4書き出しできます。</p>
+          <div class="dropzone-actions">
+            <button type="button" class="btn btn-primary" id="btn-pick-file">
+              動画ファイルを選択
+            </button>
+            <button type="button" class="btn btn-secondary" id="btn-load-demo">
+              デモ映像で試す（4秒）
+            </button>
+          </div>
+          <p class="dropzone-note">
+            ※ 動画は外部サーバーに送信されずブラウザ内のみで変換され、処理終了と同時に元動画データはメモリから完全削除されます。
+          </p>
+        </div>
+        <input type="file" id="file-input" accept="video/*" class="hidden" />
+        <div id="upload-error" class="error-toast hidden" role="alert"></div>
+      </div>
+
+      <!-- 2. Live Claymation Preview Panel -->
+      <div class="panel hidden" id="preview-panel">
+        <div class="preview-toolbar">
+          <div class="segmented" role="tablist" aria-label="プレビュー表示モード">
+            <button type="button" id="mode-split" class="is-active" data-mode="1">比較 (Before/After)</button>
+            <button type="button" id="mode-clay" data-mode="0">クレイのみ</button>
+            <button type="button" id="mode-orig" data-mode="2">元動画</button>
+          </div>
+          <button type="button" class="btn btn-ghost" id="btn-change-video">
+            元動画を破棄して選び直す
+          </button>
+        </div>
+
+        <div class="canvas-viewport" id="canvas-viewport">
+          <canvas id="preview-canvas"></canvas>
+          <span class="stage-pill left" id="pill-left">元動画</span>
+          <span class="stage-pill right" id="pill-right">クレイアニメ調</span>
+          <div class="split-handle" id="split-handle" role="slider" aria-label="Before/After比較位置" aria-valuemin="5" aria-valuemax="95" aria-valuenow="50">
+            <div class="split-knob" aria-hidden="true">⇄</div>
+          </div>
+        </div>
+
+        <div class="playback-bar">
+          <button type="button" class="icon-btn" id="btn-play-pause" aria-label="再生・一時停止">
+            <svg id="icon-play" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="6 4 20 12 6 20 6 4"/>
+            </svg>
+            <svg id="icon-pause" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="4" width="4" height="16" rx="1"/>
+              <rect x="14" y="4" width="4" height="16" rx="1"/>
+            </svg>
+          </button>
+          <input type="range" id="timeline-slider" class="timeline-range" min="0" max="1000" value="0" aria-label="再生位置" />
+          <span class="timecode" id="timecode-label">0:00 / 0:00</span>
+        </div>
+
+        <div class="source-info-strip">
+          <div class="source-chips" id="source-chips"></div>
+          <span id="live-fps-chip" class="chip">コマ撮り: 10 fps</span>
+        </div>
+
+        <!-- Conversion Progress -->
+        <div class="convert-progress-box hidden" id="convert-progress-box">
+          <div class="progress-header">
+            <span id="progress-stage">クレイアニメ変換中...</span>
+            <span id="progress-percent">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+          <div class="progress-sub">
+            <span id="progress-detail">フレームをレンダリングしています</span>
+            <button type="button" class="btn btn-ghost" id="btn-cancel-convert">キャンセル</button>
+          </div>
+        </div>
+
+        <div id="convert-error" class="error-toast hidden" role="alert"></div>
+      </div>
+
+      <!-- 3. Converted MP4 Result & Source-Deleted Confirmation Panel -->
+      <div class="panel hidden" id="result-panel">
+        <div class="section-heading">
+          <h2>変換完了 — MP4ダウンロード</h2>
+          <span class="meta" id="result-meta"></span>
+        </div>
+
+        <div class="deleted-banner" role="status">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;margin-top:2px;">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+          <div>
+            <strong>アップロード元動画を完全削除しました</strong>
+            <p id="deleted-summary">処理終了と同時に、元動画のファイル参照・Object URL・GPUテクスチャ・音声バッファをすべて破棄しました。元データは一切残っていません。</p>
+          </div>
+        </div>
+
+        <div class="result-video-wrap">
+          <video id="result-video" controls playsinline></video>
+        </div>
+
+        <div class="result-actions">
+          <button type="button" class="btn btn-primary" id="btn-download-mp4">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            MP4をダウンロード
+          </button>
+          <button type="button" class="btn btn-danger-outline" id="btn-wipe-all">
+            出力データも消去して新規作成
+          </button>
+        </div>
+      </div>
+
+      <!-- Privacy Audit Log -->
+      <div class="panel">
+        <div class="section-heading">
+          <h2>データ保護・自動削除ログ</h2>
+          <span class="meta">リアルタイム記録</span>
+        </div>
+        <div class="audit-log" id="audit-log" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- Right Column: Clay Level Presets, Fine-tuning Sliders & Export -->
+    <aside class="controls-column">
+      <!-- Level Selection -->
+      <div class="panel">
+        <div class="section-heading">
+          <h2>2. クレイアニメ調レベル</h2>
+          <span class="meta" id="active-level-badge">Lv.3 スタンダード</span>
+        </div>
+        <div class="level-list" id="level-list" role="radiogroup" aria-label="クレイアニメ調レベル選択"></div>
+      </div>
+
+      <!-- Fine-tuning Sliders -->
+      <div class="panel">
+        <div class="section-heading">
+          <h2>3. エフェクト詳細調整</h2>
+          <button type="button" class="btn btn-ghost" id="btn-reset-level">レベル標準に戻す</button>
+        </div>
+        <div class="sliders-grid">
+          <div class="slider-row">
+            <div class="slider-label">
+              <label for="slider-fps">コマ撮りフレームレート</label>
+              <span class="val" id="val-fps">10 fps</span>
+            </div>
+            <input type="range" id="slider-fps" min="5" max="24" step="1" value="10" />
+            <span class="slider-hint">低いほど本格的なコマ撮り（ストップモーション）感が出ます</span>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label">
+              <label for="slider-sculpt">粘土の造形・なめらかさ</label>
+              <span class="val" id="val-sculpt">70%</span>
+            </div>
+            <input type="range" id="slider-sculpt" min="0" max="100" step="1" value="70" />
+            <span class="slider-hint">細かい質感を丸め、こねた粘土のような塊感を作ります</span>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label">
+              <label for="slider-texture">指紋・粘土テクスチャ</label>
+              <span class="val" id="val-texture">60%</span>
+            </div>
+            <input type="range" id="slider-texture" min="0" max="100" step="1" value="60" />
+            <span class="slider-hint">コマごとに変化する指紋跡や油粘土の微細な凹凸</span>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label">
+              <label for="slider-relief">立体感・粘土のツヤ</label>
+              <span class="val" id="val-relief">66%</span>
+            </div>
+            <input type="range" id="slider-relief" min="0" max="100" step="1" value="66" />
+            <span class="slider-hint">スタジオ照明による立体的な陰影と柔らかいワックス光沢</span>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label">
+              <label for="slider-color">クレイ彩色・色味</label>
+              <span class="val" id="val-color">66%</span>
+            </div>
+            <input type="range" id="slider-color" min="0" max="100" step="1" value="66" />
+            <span class="slider-hint">不透明な油粘土の発色と温かみのあるスタジオ色調</span>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label">
+              <label for="slider-jitter">コマ間ブレ・手作業感</label>
+              <span class="val" id="val-jitter">48%</span>
+            </div>
+            <input type="range" id="slider-jitter" min="0" max="100" step="1" value="48" />
+            <span class="slider-hint">手作業撮影特有のわずかな位置揺らぎと照明フリッカー</span>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label">
+              <label for="slider-miniature">ミニチュア被写界深度</label>
+              <span class="val" id="val-miniature">48%</span>
+            </div>
+            <input type="range" id="slider-miniature" min="0" max="100" step="1" value="48" />
+            <span class="slider-hint">ジオラマセットを接写したような上下ボケと周辺減光</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Export & Auto-Delete Controls -->
+      <div class="panel">
+        <div class="section-heading">
+          <h2>4. MP4書き出し設定</h2>
+        </div>
+
+        <div class="setting-row">
+          <label for="select-resolution">出力解像度</label>
+          <select id="select-resolution">
+            <option value="720" selected>HD 720p（推奨・バランス）</option>
+            <option value="1080">フルHD 1080p（高精細）</option>
+            <option value="480">SD 480p（軽量・高速）</option>
+          </select>
+        </div>
+
+        <div class="setting-row">
+          <label class="toggle-label">
+            <input type="checkbox" id="chk-audio" checked />
+            <span>音声を含めてMP4化</span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <label class="toggle-label">
+            <input type="checkbox" id="chk-auto-delete-source" checked disabled />
+            <span>処理終了後に元動画を自動削除（常時ON）</span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <label class="toggle-label">
+            <input type="checkbox" id="chk-wipe-after-download" />
+            <span>ダウンロード後に出力MP4も自動消去</span>
+          </label>
+        </div>
+
+        <div style="margin-top: 14px;">
+          <button type="button" class="btn btn-primary btn-lg" id="btn-convert" disabled>
+            クレイアニメに変換してMP4を作成
+          </button>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Hidden source video element used solely during preview/conversion, wiped immediately on finish -->
+  <video id="source-video" playsinline muted crossorigin="anonymous" class="hidden"></video>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

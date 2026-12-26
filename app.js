@@ -1,0 +1,896 @@
+import { CLAY_PRESETS, ClaymationEngine, ProceduralDemoSource } from './clay-engine.js';
+import { Mp4Muxer, pickVideoEncoderConfig, encodeAudioIntoMuxer } from './mp4-muxer.js';
+
+const $ = (id) => document.getElementById(id);
+
+const els = {
+  uploadPanel: $('upload-panel'),
+  previewPanel: $('preview-panel'),
+  resultPanel: $('result-panel'),
+  dropzone: $('dropzone'),
+  fileInput: $('file-input'),
+  btnPickFile: $('btn-pick-file'),
+  btnLoadDemo: $('btn-load-demo'),
+  uploadError: $('upload-error'),
+
+  sourceVideo: $('source-video'),
+  previewCanvas: $('preview-canvas'),
+  canvasViewport: $('canvas-viewport'),
+  splitHandle: $('split-handle'),
+  pillLeft: $('pill-left'),
+  pillRight: $('pill-right'),
+  btnPlayPause: $('btn-play-pause'),
+  iconPlay: $('icon-play'),
+  iconPause: $('icon-pause'),
+  timelineSlider: $('timeline-slider'),
+  timecodeLabel: $('timecode-label'),
+  sourceChips: $('source-chips'),
+  liveFpsChip: $('live-fps-chip'),
+  btnChangeVideo: $('btn-change-video'),
+
+  convertProgressBox: $('convert-progress-box'),
+  progressStage: $('progress-stage'),
+  progressPercent: $('progress-percent'),
+  progressFill: $('progress-fill'),
+  progressDetail: $('progress-detail'),
+  btnCancelConvert: $('btn-cancel-convert'),
+  convertError: $('convert-error'),
+
+  resultVideo: $('result-video'),
+  resultMeta: $('result-meta'),
+  deletedSummary: $('deleted-summary'),
+  btnDownloadMp4: $('btn-download-mp4'),
+  btnWipeAll: $('btn-wipe-all'),
+
+  levelList: $('level-list'),
+  activeLevelBadge: $('active-level-badge'),
+  btnResetLevel: $('btn-reset-level'),
+
+  sliders: {
+    fps: $('slider-fps'),
+    sculpt: $('slider-sculpt'),
+    texture: $('slider-texture'),
+    relief: $('slider-relief'),
+    color: $('slider-color'),
+    jitter: $('slider-jitter'),
+    miniature: $('slider-miniature'),
+  },
+  vals: {
+    fps: $('val-fps'),
+    sculpt: $('val-sculpt'),
+    texture: $('val-texture'),
+    relief: $('val-relief'),
+    color: $('val-color'),
+    jitter: $('val-jitter'),
+    miniature: $('val-miniature'),
+  },
+
+  selectResolution: $('select-resolution'),
+  chkAudio: $('chk-audio'),
+  chkWipeAfterDownload: $('chk-wipe-after-download'),
+  btnConvert: $('btn-convert'),
+  auditLog: $('audit-log'),
+};
+
+const state = {
+  sourceType: null, // 'file' | 'demo' | null
+  sourceFile: null,
+  sourceObjectUrl: null,
+  sourceName: '',
+  sourceWidth: 0,
+  sourceHeight: 0,
+  sourceDuration: 0,
+  demoSource: null,
+
+  selectedLevelId: 3,
+  isCustomTuned: false,
+  params: { ...CLAY_PRESETS[2].params },
+
+  compareMode: 1, // 1=split, 0=clay, 2=orig
+  splitPos: 0.5,
+  isPlaying: false,
+  demoTime: 0,
+  lastRafMs: 0,
+  rafId: null,
+  lastRenderedStopFrame: -1,
+
+  isConverting: false,
+  cancelRequested: false,
+
+  outputBlob: null,
+  outputObjectUrl: null,
+  outputFilename: 'clay-anime.mp4',
+};
+
+const previewEngine = new ClaymationEngine(els.previewCanvas);
+
+function formatTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) sec = 0;
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function addAudit(message, kind = 'normal') {
+  const now = new Date();
+  const ts = now.toTimeString().slice(0, 8);
+  const row = document.createElement('div');
+  row.className = `audit-item${kind === 'deleted' ? ' is-deleted' : kind === 'warn' ? ' is-warn' : ''}`;
+  row.innerHTML = `<span class="audit-time">[${ts}]</span><span></span>`;
+  row.lastChild.textContent = message;
+  els.auditLog.prepend(row);
+}
+
+function showError(targetEl, msg) {
+  if (!msg) {
+    targetEl.classList.add('hidden');
+    targetEl.textContent = '';
+  } else {
+    targetEl.textContent = msg;
+    targetEl.classList.remove('hidden');
+  }
+}
+
+/* ---------- Level Presets & Sliders ---------- */
+function renderLevelCards() {
+  els.levelList.innerHTML = '';
+  for (const preset of CLAY_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `level-card${preset.id === state.selectedLevelId ? ' is-selected' : ''}`;
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', String(preset.id === state.selectedLevelId));
+    btn.dataset.levelId = String(preset.id);
+
+    const dots = Array.from({ length: 5 }, (_, i) => `<span class="${i < preset.id ? 'on' : ''}"></span>`).join('');
+    btn.innerHTML = `
+      <div class="level-dots" aria-hidden="true">${dots}</div>
+      <div>
+        <div class="level-title">
+          ${preset.name}
+          ${preset.recommended ? '<span class="level-tag">おすすめ</span>' : ''}
+        </div>
+        <div class="level-desc">${preset.subtitle}</div>
+      </div>
+      <div class="level-fps">${preset.params.fps} fps</div>
+    `;
+    btn.addEventListener('click', () => selectLevel(preset.id));
+    els.levelList.appendChild(btn);
+  }
+}
+
+function syncSlidersUI() {
+  for (const key of Object.keys(els.sliders)) {
+    const v = state.params[key];
+    els.sliders[key].value = String(v);
+    els.vals[key].textContent = key === 'fps' ? `${v} fps` : `${v}%`;
+  }
+  els.liveFpsChip.textContent = `コマ撮り: ${state.params.fps} fps`;
+  const preset = CLAY_PRESETS.find((p) => p.id === state.selectedLevelId);
+  els.activeLevelBadge.textContent = state.isCustomTuned
+    ? `${preset ? preset.shortName : 'カスタム'}（調整済）`
+    : (preset ? preset.name : 'カスタム');
+}
+
+function selectLevel(levelId) {
+  const preset = CLAY_PRESETS.find((p) => p.id === levelId);
+  if (!preset) return;
+  state.selectedLevelId = levelId;
+  state.isCustomTuned = false;
+  state.params = { ...preset.params };
+  renderLevelCards();
+  syncSlidersUI();
+  renderCurrentPreviewFrame(true);
+}
+
+for (const [key, slider] of Object.entries(els.sliders)) {
+  slider.addEventListener('input', () => {
+    state.params[key] = Number(slider.value);
+    state.isCustomTuned = true;
+    syncSlidersUI();
+    renderCurrentPreviewFrame(true);
+  });
+}
+
+els.btnResetLevel.addEventListener('click', () => selectLevel(state.selectedLevelId));
+
+/* ---------- Compare Mode & Split Handle ---------- */
+function updateCompareMode(mode) {
+  state.compareMode = mode;
+  document.querySelectorAll('.segmented button').forEach((b) => {
+    b.classList.toggle('is-active', Number(b.dataset.mode) === mode);
+  });
+  const isSplit = mode === 1;
+  els.splitHandle.classList.toggle('hidden', !isSplit);
+  els.pillLeft.classList.toggle('hidden', mode === 0);
+  els.pillRight.classList.toggle('hidden', mode === 2);
+  if (mode === 0) {
+    els.pillRight.textContent = 'クレイアニメ調';
+  } else if (mode === 1) {
+    els.pillLeft.textContent = '元動画';
+    els.pillRight.textContent = 'クレイアニメ調';
+  } else {
+    els.pillLeft.textContent = '元動画';
+  }
+  renderCurrentPreviewFrame(true);
+}
+
+document.querySelectorAll('.segmented button').forEach((btn) => {
+  btn.addEventListener('click', () => updateCompareMode(Number(btn.dataset.mode)));
+});
+
+let draggingSplit = false;
+function setSplitFromPointer(clientX) {
+  const rect = els.canvasViewport.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const ratio = Math.min(0.95, Math.max(0.05, (clientX - rect.left) / rect.width));
+  state.splitPos = ratio;
+  els.splitHandle.style.left = `${ratio * 100}%`;
+  els.splitHandle.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+  renderCurrentPreviewFrame(true);
+}
+
+els.splitHandle.addEventListener('pointerdown', (e) => {
+  draggingSplit = true;
+  els.splitHandle.setPointerCapture(e.pointerId);
+  setSplitFromPointer(e.clientX);
+});
+
+window.addEventListener('pointermove', (e) => {
+  if (!draggingSplit) return;
+  setSplitFromPointer(e.clientX);
+});
+
+window.addEventListener('pointerup', () => {
+  draggingSplit = false;
+});
+
+/* ---------- Video Loading & Preview Loop ---------- */
+function stopPreviewLoop() {
+  state.isPlaying = false;
+  if (state.rafId != null) {
+    cancelAnimationFrame(state.rafId);
+    state.rafId = null;
+  }
+  if (state.sourceType === 'file') {
+    els.sourceVideo.pause();
+  }
+  els.iconPlay.classList.remove('hidden');
+  els.iconPause.classList.add('hidden');
+}
+
+function getCurrentTime() {
+  if (state.sourceType === 'file') return els.sourceVideo.currentTime || 0;
+  if (state.sourceType === 'demo') return state.demoTime;
+  return 0;
+}
+
+function renderCurrentPreviewFrame(force = false) {
+  if (!state.sourceType) return;
+  const t = getCurrentTime();
+  const stopFrame = Math.floor(t * state.params.fps);
+
+  // Stop-motion cadence: during playback only re-render when stepping to next stop-motion frame
+  if (!force && state.isPlaying && stopFrame === state.lastRenderedStopFrame) {
+    return;
+  }
+  state.lastRenderedStopFrame = stopFrame;
+
+  const targetT = Math.min(state.sourceDuration, stopFrame / state.params.fps);
+  let frameSource = null;
+
+  if (state.sourceType === 'demo' && state.demoSource) {
+    frameSource = state.demoSource.renderAt(state.isPlaying ? targetT : t);
+  } else if (state.sourceType === 'file' && els.sourceVideo.readyState >= 2) {
+    frameSource = els.sourceVideo;
+  }
+
+  if (frameSource) {
+    previewEngine.render(frameSource, state.params, stopFrame, {
+      compareMode: state.compareMode,
+      splitPos: state.splitPos,
+    });
+  }
+
+  const ratio = state.sourceDuration > 0 ? Math.min(1, t / state.sourceDuration) : 0;
+  els.timelineSlider.value = String(Math.round(ratio * 1000));
+  els.timecodeLabel.textContent = `${formatTime(t)} / ${formatTime(state.sourceDuration)}`;
+}
+
+function previewTick(nowMs) {
+  if (!state.isPlaying) return;
+  const dt = Math.min(0.1, Math.max(0, (nowMs - state.lastRafMs) / 1000));
+  state.lastRafMs = nowMs;
+
+  if (state.sourceType === 'demo') {
+    state.demoTime = (state.demoTime + dt) % state.sourceDuration;
+    renderCurrentPreviewFrame(false);
+  } else if (state.sourceType === 'file') {
+    if (els.sourceVideo.ended) {
+      els.sourceVideo.currentTime = 0;
+      els.sourceVideo.play().catch(() => {});
+    }
+    renderCurrentPreviewFrame(false);
+  }
+
+  state.rafId = requestAnimationFrame(previewTick);
+}
+
+function togglePlay() {
+  if (!state.sourceType || state.isConverting) return;
+  if (state.isPlaying) {
+    stopPreviewLoop();
+    renderCurrentPreviewFrame(true);
+    return;
+  }
+  state.isPlaying = true;
+  state.lastRafMs = performance.now();
+  els.iconPlay.classList.add('hidden');
+  els.iconPause.classList.remove('hidden');
+  if (state.sourceType === 'file') {
+    els.sourceVideo.play().catch(() => {});
+  }
+  state.rafId = requestAnimationFrame(previewTick);
+}
+
+els.btnPlayPause.addEventListener('click', togglePlay);
+
+els.timelineSlider.addEventListener('input', () => {
+  if (!state.sourceType || state.isConverting) return;
+  const target = (Number(els.timelineSlider.value) / 1000) * state.sourceDuration;
+  if (state.sourceType === 'demo') {
+    state.demoTime = target;
+    renderCurrentPreviewFrame(true);
+  } else if (state.sourceType === 'file') {
+    els.sourceVideo.currentTime = target;
+  }
+});
+
+els.sourceVideo.addEventListener('seeked', () => {
+  if (!state.isConverting && state.sourceType === 'file') {
+    renderCurrentPreviewFrame(true);
+  }
+});
+
+function computePreviewSize(srcW, srcH) {
+  const maxDim = 960;
+  const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+  return [Math.max(2, Math.round(srcW * scale) & ~1), Math.max(2, Math.round(srcH * scale) & ~1)];
+}
+
+function computeExportSize(srcW, srcH) {
+  const maxShortOrLong = Number(els.selectResolution.value) || 720;
+  // Cap longest edge to 16:9 equivalent (e.g. 720p -> 1280, 1080p -> 1920, 480p -> 854)
+  const maxLong = maxShortOrLong === 1080 ? 1920 : maxShortOrLong === 480 ? 854 : 1280;
+  const scale = Math.min(1, maxLong / Math.max(srcW, srcH), maxShortOrLong / Math.min(srcW, srcH));
+  return [Math.max(2, Math.round(srcW * scale) & ~1), Math.max(2, Math.round(srcH * scale) & ~1)];
+}
+
+function updateSourceChips(items) {
+  els.sourceChips.innerHTML = '';
+  for (const text of items) {
+    const span = document.createElement('span');
+    span.className = 'chip';
+    span.textContent = text;
+    els.sourceChips.appendChild(span);
+  }
+}
+
+async function loadVideoFile(file) {
+  showError(els.uploadError, '');
+  showError(els.convertError, '');
+  if (!file || !file.type.startsWith('video/')) {
+    showError(els.uploadError, '動画ファイル（MP4 / MOV / WebM 等）を選択してください。');
+    return;
+  }
+
+  // Clear any prior source or output cleanly
+  purgeUploadedVideo('新しい動画読み込みのため前の元データを破棄しました', true);
+  purgeOutputData(true);
+
+  const objectUrl = URL.createObjectURL(file);
+  const v = els.sourceVideo;
+  v.src = objectUrl;
+  v.load();
+
+  try {
+    await new Promise((resolve, reject) => {
+      const onLoaded = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = () => {
+        cleanup();
+        reject(new Error('この動画形式はお使いのブラウザで読み込めませんでした。MP4(H.264)またはWebM形式をお試しください。'));
+      };
+      const cleanup = () => {
+        v.removeEventListener('loadeddata', onLoaded);
+        v.removeEventListener('error', onErr);
+      };
+      v.addEventListener('loadeddata', onLoaded, { once: true });
+      v.addEventListener('error', onErr, { once: true });
+    });
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    v.removeAttribute('src');
+    v.load();
+    showError(els.uploadError, err.message);
+    return;
+  }
+
+  state.sourceType = 'file';
+  state.sourceFile = file;
+  state.sourceObjectUrl = objectUrl;
+  state.sourceName = file.name;
+  state.sourceWidth = v.videoWidth || 640;
+  state.sourceHeight = v.videoHeight || 360;
+  state.sourceDuration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 1;
+
+  const [pw, ph] = computePreviewSize(state.sourceWidth, state.sourceHeight);
+  previewEngine.resize(pw, ph);
+  els.canvasViewport.style.aspectRatio = `${state.sourceWidth} / ${state.sourceHeight}`;
+
+  updateSourceChips([
+    file.name,
+    `${state.sourceWidth}×${state.sourceHeight}`,
+    `${state.sourceDuration.toFixed(1)}秒`,
+    formatBytes(file.size),
+  ]);
+
+  els.uploadPanel.classList.add('hidden');
+  els.resultPanel.classList.add('hidden');
+  els.previewPanel.classList.remove('hidden');
+  els.btnConvert.disabled = false;
+
+  addAudit(`ローカルメモリに動画「${file.name}」(${formatBytes(file.size)})を読み込みました（外部送信なし）`);
+  renderCurrentPreviewFrame(true);
+  togglePlay();
+}
+
+function loadDemoVideo() {
+  showError(els.uploadError, '');
+  showError(els.convertError, '');
+  purgeUploadedVideo(null, true);
+  purgeOutputData(true);
+
+  const demo = new ProceduralDemoSource(720, 406, 4.0);
+  state.sourceType = 'demo';
+  state.demoSource = demo;
+  state.sourceName = 'demo_clay_scene.mp4';
+  state.sourceWidth = demo.width;
+  state.sourceHeight = demo.height;
+  state.sourceDuration = demo.duration;
+  state.demoTime = 0;
+
+  previewEngine.resize(demo.width, demo.height);
+  els.canvasViewport.style.aspectRatio = `${demo.width} / ${demo.height}`;
+
+  updateSourceChips([
+    'デモ映像（プロシージャル）',
+    `${demo.width}×${demo.height}`,
+    `${demo.duration.toFixed(1)}秒`,
+    'BGM付き',
+  ]);
+
+  els.uploadPanel.classList.add('hidden');
+  els.resultPanel.classList.add('hidden');
+  els.previewPanel.classList.remove('hidden');
+  els.btnConvert.disabled = false;
+
+  addAudit('デモ映像（4秒・BGM付き）を生成しました。レベル変更でクレイ調の変化を比較できます。');
+  renderCurrentPreviewFrame(true);
+  togglePlay();
+}
+
+/* ---------- Strict Automatic Data Deletion ---------- */
+function purgeUploadedVideo(reason = '処理終了に伴いアップロード元動画を完全削除しました', silent = false) {
+  const hadSource = Boolean(state.sourceType || state.sourceFile || state.sourceObjectUrl || state.demoSource);
+  stopPreviewLoop();
+
+  // 1. Detach HTMLVideoElement and flush decoded media buffers
+  const v = els.sourceVideo;
+  v.pause();
+  v.removeAttribute('src');
+  v.srcObject = null;
+  v.load();
+
+  // 2. Revoke Object URL immediately so browser can reclaim blob storage
+  if (state.sourceObjectUrl) {
+    URL.revokeObjectURL(state.sourceObjectUrl);
+    state.sourceObjectUrl = null;
+  }
+
+  // 3. Clear file input and drop File object reference
+  els.fileInput.value = '';
+  const deletedName = state.sourceName;
+  state.sourceFile = null;
+  state.sourceName = '';
+  state.sourceWidth = 0;
+  state.sourceHeight = 0;
+  state.sourceDuration = 0;
+
+  // 4. Dispose demo canvas if active
+  if (state.demoSource) {
+    state.demoSource.dispose();
+    state.demoSource = null;
+  }
+
+  // 5. Purge GPU VRAM textures and clear preview canvas
+  previewEngine.purgeGPUMemory();
+
+  state.sourceType = null;
+  els.btnConvert.disabled = true;
+
+  if (hadSource && !silent) {
+    const label = deletedName ? `「${deletedName}」` : '元動画';
+    addAudit(`${reason}（${label}: File参照・ObjectURL・GPUテクスチャ・デコードバッファを完全消去）`, 'deleted');
+  }
+}
+
+function purgeOutputData(silent = false) {
+  const hadOutput = Boolean(state.outputBlob || state.outputObjectUrl);
+  els.resultVideo.pause();
+  els.resultVideo.removeAttribute('src');
+  els.resultVideo.load();
+
+  if (state.outputObjectUrl) {
+    URL.revokeObjectURL(state.outputObjectUrl);
+    state.outputObjectUrl = null;
+  }
+  state.outputBlob = null;
+
+  if (hadOutput && !silent) {
+    addAudit('変換済みMP4の出力データもメモリから完全消去しました。', 'deleted');
+  }
+}
+
+/* ---------- MP4 Conversion Pipeline ---------- */
+function seekVideoSafe(video, timeSec) {
+  return new Promise((resolve) => {
+    const maxT = Math.max(0, (video.duration || 0) - 0.005);
+    const clamped = Math.max(0, Math.min(timeSec, maxT));
+    if (Math.abs(video.currentTime - clamped) < 0.0008 && video.readyState >= 2) {
+      resolve();
+      return;
+    }
+    let doneFlag = false;
+    const finish = () => {
+      if (doneFlag) return;
+      doneFlag = true;
+      clearTimeout(timer);
+      video.removeEventListener('seeked', finish);
+      video.removeEventListener('error', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 1800);
+    video.addEventListener('seeked', finish, { once: true });
+    video.addEventListener('error', finish, { once: true });
+    video.currentTime = clamped;
+  });
+}
+
+async function decodeSourceAudio() {
+  if (!els.chkAudio.checked) return null;
+  if (state.sourceType === 'demo' && state.demoSource) {
+    return state.demoSource.createDemoAudioBuffer();
+  }
+  if (state.sourceType === 'file' && state.sourceFile) {
+    let rawBuf = null;
+    let audioCtx = null;
+    try {
+      rawBuf = await state.sourceFile.arrayBuffer();
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      audioCtx = new AudioCtx();
+      const decoded = await audioCtx.decodeAudioData(rawBuf.slice(0));
+      return decoded;
+    } catch {
+      return null;
+    } finally {
+      // Zero-fill raw uploaded file bytes immediately after decoding
+      if (rawBuf) {
+        new Uint8Array(rawBuf).fill(0);
+        rawBuf = null;
+      }
+      if (audioCtx) {
+        audioCtx.close().catch(() => {});
+      }
+    }
+  }
+  return null;
+}
+
+function setProgress(pct, stage, detail) {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  els.progressPercent.textContent = `${clamped}%`;
+  els.progressFill.style.width = `${clamped}%`;
+  if (stage) els.progressStage.textContent = stage;
+  if (detail) els.progressDetail.textContent = detail;
+}
+
+async function convertToClayMp4() {
+  if (!state.sourceType || state.isConverting) return;
+
+  showError(els.convertError, '');
+  stopPreviewLoop();
+
+  state.isConverting = true;
+  state.cancelRequested = false;
+  els.btnConvert.disabled = true;
+  els.btnChangeVideo.disabled = true;
+  els.convertProgressBox.classList.remove('hidden');
+  setProgress(2, 'エンコーダを初期化中...', 'H.264 (MP4) 設定を確認しています');
+
+  const fps = state.params.fps;
+  const duration = state.sourceDuration;
+  const [exportW, exportH] = computeExportSize(state.sourceWidth, state.sourceHeight);
+  const totalFrames = Math.max(1, Math.floor(duration * fps));
+  const frameDurationUs = Math.round(1_000_000 / fps);
+  const baseName = (state.sourceName || 'video').replace(/\.[^.]+$/, '');
+  const presetTag = `lv${state.selectedLevelId}`;
+  const outFilename = `${baseName}_clay_${presetTag}.mp4`;
+
+  // Dedicated offscreen canvas & WebGL2 engine for export so split UI never leaks into output
+  const exportCanvas = document.createElement('canvas');
+  const exportEngine = new ClaymationEngine(exportCanvas);
+  exportEngine.resize(exportW, exportH);
+
+  let muxer = null;
+  let videoEncoder = null;
+  let decodedAudio = null;
+  let encoderError = null;
+  let conversionSucceeded = false;
+  let audioIncluded = false;
+
+  try {
+    const videoConfig = await pickVideoEncoderConfig(exportW, exportH, fps);
+    if (!videoConfig) {
+      throw new Error('このブラウザではWebCodecs H.264 MP4エンコードがサポートされていません。最新のChrome / Edge / Safariをご利用ください。');
+    }
+
+    addAudit(`クレイアニメ変換を開始（Lv.${state.selectedLevelId} / ${exportW}×${exportH} / ${fps}fps / 全${totalFrames}フレーム）`);
+
+    muxer = new Mp4Muxer({ width: exportW, height: exportH, fps });
+
+    // Optional audio decode & encode before deleting source
+    if (els.chkAudio.checked) {
+      setProgress(5, '音声トラックを準備中...', '元動画から音声を抽出しています');
+      decodedAudio = await decodeSourceAudio();
+    }
+
+    videoEncoder = new VideoEncoder({
+      output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+      error: (err) => {
+        encoderError = err;
+      },
+    });
+    videoEncoder.configure(videoConfig);
+
+    const keyInterval = Math.max(1, Math.round(fps * 2));
+    const startedAt = performance.now();
+
+    for (let i = 0; i < totalFrames; i++) {
+      if (state.cancelRequested) {
+        throw new Error('__CANCELLED__');
+      }
+      if (encoderError) {
+        throw encoderError;
+      }
+
+      const t = i / fps;
+      let frameSource = null;
+
+      if (state.sourceType === 'demo' && state.demoSource) {
+        frameSource = state.demoSource.renderAt(t);
+      } else {
+        await seekVideoSafe(els.sourceVideo, t);
+        frameSource = els.sourceVideo;
+      }
+
+      // Render pure full-frame claymation (compareMode: 0)
+      exportEngine.render(frameSource, state.params, i, { compareMode: 0 });
+      // Also mirror progress frame onto preview canvas
+      previewEngine.render(frameSource, state.params, i, { compareMode: 0 });
+
+      // Backpressure wait so encoder queue stays bounded
+      while (videoEncoder.encodeQueueSize > 6 && !encoderError && !state.cancelRequested) {
+        await new Promise((r) => setTimeout(r, 8));
+      }
+
+      const vf = new VideoFrame(exportCanvas, {
+        timestamp: i * frameDurationUs,
+        duration: frameDurationUs,
+      });
+      videoEncoder.encode(vf, { keyFrame: i % keyInterval === 0 });
+      vf.close();
+
+      const progressPct = 8 + ((i + 1) / totalFrames) * 77;
+      const elapsedSec = (performance.now() - startedAt) / 1000;
+      const etaSec = i > 0 ? Math.max(0, (elapsedSec / (i + 1)) * (totalFrames - i - 1)) : 0;
+      setProgress(
+        progressPct,
+        `クレイアニメ変換中... (${i + 1} / ${totalFrames} コマ)`,
+        `残り目安: 約${Math.ceil(etaSec)}秒 ・ ${exportW}×${exportH} / ${fps}fps`,
+      );
+
+      // Yield periodically so UI stays responsive
+      if (i % 3 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+
+    setProgress(88, '映像エンコードを仕上げ中...', 'H.264ストリームを確定しています');
+    await videoEncoder.flush();
+    videoEncoder.close();
+    videoEncoder = null;
+
+    if (encoderError) throw encoderError;
+
+    if (decodedAudio) {
+      setProgress(93, '音声をAACエンコード中...', 'MP4に音声トラックを結合しています');
+      try {
+        audioIncluded = await encodeAudioIntoMuxer(muxer, decodedAudio, duration);
+      } catch {
+        audioIncluded = false;
+      }
+    }
+
+    setProgress(97, 'MP4ファイルを構築中...', 'Fast-Start MP4コンテナを生成しています');
+    const mp4Blob = muxer.finalize();
+
+    // Store output MP4
+    purgeOutputData(true);
+    state.outputBlob = mp4Blob;
+    state.outputObjectUrl = URL.createObjectURL(mp4Blob);
+    state.outputFilename = outFilename;
+    conversionSucceeded = true;
+
+    setProgress(100, '変換完了・元動画を自動削除中...', 'プライバシー保護のため元データを完全消去しています');
+    addAudit(`MP4生成完了：${outFilename}（${formatBytes(mp4Blob.size)} / ${exportW}×${exportH} / ${fps}fps${audioIncluded ? ' / 音声あり' : ' / 音声なし'}）`);
+  } catch (err) {
+    if (err && err.message === '__CANCELLED__') {
+      addAudit('変換をキャンセルしました。', 'warn');
+    } else {
+      console.error(err);
+      showError(els.convertError, `変換エラー: ${err?.message || String(err)}`);
+      addAudit(`変換エラーが発生しました: ${err?.message || String(err)}`, 'warn');
+    }
+  } finally {
+    // Always wipe temporary encoder/GPU/audio memory
+    if (videoEncoder) {
+      try {
+        if (videoEncoder.state !== 'closed') videoEncoder.close();
+      } catch {}
+    }
+    if (decodedAudio) {
+      if (typeof decodedAudio.wipe === 'function') {
+        decodedAudio.wipe();
+      } else if (typeof decodedAudio.getChannelData === 'function') {
+        for (let c = 0; c < (decodedAudio.numberOfChannels || 0); c++) {
+          try { decodedAudio.getChannelData(c).fill(0); } catch {}
+        }
+      }
+      decodedAudio = null;
+    }
+    exportEngine.purgeGPUMemory();
+    if (muxer) {
+      muxer.wipe();
+      muxer = null;
+    }
+
+    state.isConverting = false;
+    els.btnChangeVideo.disabled = false;
+    els.convertProgressBox.classList.add('hidden');
+
+    if (conversionSucceeded) {
+      // Strictly delete uploaded source video immediately upon processing completion
+      purgeUploadedVideo('変換処理終了に伴いアップロード元動画を自動削除しました');
+
+      // Show Result Panel
+      els.previewPanel.classList.add('hidden');
+      els.uploadPanel.classList.add('hidden');
+      els.resultPanel.classList.remove('hidden');
+
+      els.resultVideo.src = state.outputObjectUrl;
+      els.resultMeta.textContent = `${exportW}×${exportH} ・ ${fps}fps ・ ${formatBytes(state.outputBlob.size)}${audioIncluded ? ' ・ 音声あり' : ''}`;
+      els.deletedSummary.textContent = `変換終了と同時に、アップロードされた元動画のファイル参照・Object URL・GPU VRAMテクスチャ・一時音声バッファをすべて破棄しました。元動画データは一切残っていません。`;
+    } else {
+      els.btnConvert.disabled = !state.sourceType;
+    }
+  }
+}
+
+/* ---------- Wire Events ---------- */
+els.btnPickFile.addEventListener('click', (e) => {
+  e.stopPropagation();
+  els.fileInput.click();
+});
+
+els.btnLoadDemo.addEventListener('click', (e) => {
+  e.stopPropagation();
+  loadDemoVideo();
+});
+
+els.dropzone.addEventListener('click', () => els.fileInput.click());
+els.dropzone.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    els.fileInput.click();
+  }
+});
+
+els.dropzone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  els.dropzone.classList.add('is-dragover');
+});
+els.dropzone.addEventListener('dragleave', () => {
+  els.dropzone.classList.remove('is-dragover');
+});
+els.dropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  els.dropzone.classList.remove('is-dragover');
+  const file = e.dataTransfer?.files?.[0];
+  if (file) loadVideoFile(file);
+});
+
+els.fileInput.addEventListener('change', () => {
+  const file = els.fileInput.files?.[0];
+  if (file) loadVideoFile(file);
+});
+
+els.btnChangeVideo.addEventListener('click', () => {
+  purgeUploadedVideo('ユーザー操作により元動画を破棄しました');
+  els.previewPanel.classList.add('hidden');
+  els.resultPanel.classList.add('hidden');
+  els.uploadPanel.classList.remove('hidden');
+});
+
+els.btnConvert.addEventListener('click', convertToClayMp4);
+
+els.btnCancelConvert.addEventListener('click', () => {
+  state.cancelRequested = true;
+});
+
+els.btnDownloadMp4.addEventListener('click', () => {
+  if (!state.outputObjectUrl || !state.outputBlob) return;
+  const a = document.createElement('a');
+  a.href = state.outputObjectUrl;
+  a.download = state.outputFilename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  addAudit(`MP4ファイル「${state.outputFilename}」をダウンロードしました。`);
+
+  if (els.chkWipeAfterDownload.checked) {
+    setTimeout(() => {
+      purgeOutputData();
+      els.resultPanel.classList.add('hidden');
+      els.uploadPanel.classList.remove('hidden');
+    }, 800);
+  }
+});
+
+els.btnWipeAll.addEventListener('click', () => {
+  purgeUploadedVideo(null, true);
+  purgeOutputData();
+  els.resultPanel.classList.add('hidden');
+  els.previewPanel.classList.add('hidden');
+  els.uploadPanel.classList.remove('hidden');
+});
+
+window.addEventListener('beforeunload', () => {
+  purgeUploadedVideo(null, true);
+  purgeOutputData(true);
+});
+
+/* ---------- Init ---------- */
+renderLevelCards();
+syncSlidersUI();
+updateCompareMode(1);
+addAudit('クレイアニメ・スタジオを起動しました（全処理はブラウザ内完結・サーバー保存なし）。');
