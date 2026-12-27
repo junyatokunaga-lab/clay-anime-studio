@@ -98,6 +98,30 @@ void main() {
 }
 `;
 
+// Pass 0: Sub-pixel GPU Video Stabilization Warp (aspect-corrected rotation, auto-zoom & shift)
+const STAB_FRAG = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+out vec4 outColor;
+
+uniform sampler2D u_tex;
+uniform float u_tx;
+uniform float u_ty;
+uniform float u_rot;
+uniform float u_zoom;
+uniform float u_aspect;
+
+void main() {
+  vec2 p = (v_uv - 0.5) / max(u_zoom, 0.5);
+  vec2 pIso = vec2(p.x * u_aspect, p.y);
+  float c = cos(u_rot);
+  float s = sin(u_rot);
+  vec2 rIso = vec2(pIso.x * c + pIso.y * s, -pIso.x * s + pIso.y * c);
+  vec2 sampleUV = vec2(rIso.x / max(u_aspect, 0.001), rIso.y) + vec2(u_tx, -u_ty) + 0.5;
+  outColor = texture(u_tex, clamp(sampleUV, vec2(0.0005), vec2(0.9995)));
+}
+`;
+
 // Pass 1: Smooth Generalized Radial Kuwahara Filter for rounded sculpted clay volume
 const KUWAHARA_FRAG = `#version 300 es
 precision highp float;
@@ -173,6 +197,7 @@ out vec4 outColor;
 
 uniform sampler2D u_orig;
 uniform sampler2D u_sculpted;
+uniform sampler2D u_stab;
 uniform vec2 u_texelSize;
 uniform vec2 u_resolution;
 uniform float u_frameSeed;
@@ -287,7 +312,7 @@ void main() {
 
   // Sample sculpted clay base
   vec3 clay = texture(u_sculpted, uv).rgb;
-  vec3 raw = texture(u_orig, uv).rgb;
+  vec3 raw = texture(u_stab, uv).rgb;
   clay = mix(raw, clay, smoothstep(0.0, 0.22, u_sculpt));
 
   // Optional miniature tilt-shift depth-of-field blur before lighting
@@ -508,6 +533,7 @@ export class ClaymationEngine {
 
   _initGL() {
     const gl = this.gl;
+    this.stabProg = this._createProgram(VERT_SHADER, STAB_FRAG);
     this.kuwaharaProg = this._createProgram(VERT_SHADER, KUWAHARA_FRAG);
     this.clayProg = this._createProgram(VERT_SHADER, CLAY_FRAG);
 
@@ -522,16 +548,23 @@ export class ClaymationEngine {
     gl.enableVertexAttribArray(kPos);
     gl.vertexAttribPointer(kPos, 2, gl.FLOAT, false, 0, 0);
 
-    const cPos = gl.getAttribLocation(this.clayProg, 'a_pos');
-    if (cPos !== kPos && cPos >= 0) {
-      gl.enableVertexAttribArray(cPos);
-      gl.vertexAttribPointer(cPos, 2, gl.FLOAT, false, 0, 0);
+    for (const prog of [this.stabProg, this.clayProg]) {
+      const posLoc = gl.getAttribLocation(prog, 'a_pos');
+      if (posLoc !== kPos && posLoc >= 0) {
+        gl.enableVertexAttribArray(posLoc);
+        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+      }
     }
     gl.bindVertexArray(null);
 
     this.srcTex = this._createTexture(2, 2);
+    this.fboTexStab = this._createTexture(this.width, this.height);
     this.fboTexA = this._createTexture(this.width, this.height);
     this.fboTexB = this._createTexture(this.width, this.height);
+
+    this.fboStab = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboStab);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.fboTexStab, 0);
 
     this.fboA = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboA);
@@ -544,6 +577,14 @@ export class ClaymationEngine {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     // Cache uniform locations
+    this.uS = {
+      tex: gl.getUniformLocation(this.stabProg, 'u_tex'),
+      tx: gl.getUniformLocation(this.stabProg, 'u_tx'),
+      ty: gl.getUniformLocation(this.stabProg, 'u_ty'),
+      rot: gl.getUniformLocation(this.stabProg, 'u_rot'),
+      zoom: gl.getUniformLocation(this.stabProg, 'u_zoom'),
+      aspect: gl.getUniformLocation(this.stabProg, 'u_aspect'),
+    };
     this.uK = {
       tex: gl.getUniformLocation(this.kuwaharaProg, 'u_tex'),
       texelSize: gl.getUniformLocation(this.kuwaharaProg, 'u_texelSize'),
@@ -553,6 +594,7 @@ export class ClaymationEngine {
     this.uC = {
       orig: gl.getUniformLocation(this.clayProg, 'u_orig'),
       sculpted: gl.getUniformLocation(this.clayProg, 'u_sculpted'),
+      stab: gl.getUniformLocation(this.clayProg, 'u_stab'),
       texelSize: gl.getUniformLocation(this.clayProg, 'u_texelSize'),
       resolution: gl.getUniformLocation(this.clayProg, 'u_resolution'),
       frameSeed: gl.getUniformLocation(this.clayProg, 'u_frameSeed'),
@@ -583,10 +625,10 @@ export class ClaymationEngine {
 
     if (this.useWebGL) {
       const gl = this.gl;
-      gl.bindTexture(gl.TEXTURE_2D, this.fboTexA);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      gl.bindTexture(gl.TEXTURE_2D, this.fboTexB);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      for (const tex of [this.fboTexStab, this.fboTexA, this.fboTexB]) {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      }
       gl.bindTexture(gl.TEXTURE_2D, null);
     }
   }
@@ -596,11 +638,12 @@ export class ClaymationEngine {
    * @param {HTMLVideoElement|HTMLCanvasElement|ImageBitmap} source
    * @param {object} params { sculpt, texture, relief, color, jitter, miniature, grayscaleEnabled, grayscaleLevel, lineArtEnabled, lineArtLevel }
    * @param {number} frameSeed Stop-motion frame index (drives clay boil & jitter)
-   * @param {object} options { compareMode: 0|1|2, splitPos: 0..1 }
+   * @param {object} options { compareMode: 0|1|2, splitPos: 0..1, stabilizeTransform?: { tx, ty, rot, zoom } }
    */
   render(source, params, frameSeed = 0, options = {}) {
     const compareMode = options.compareMode ?? 0;
     const splitPos = options.splitPos ?? 0.5;
+    const stab = options.stabilizeTransform || null;
 
     if (!this.useWebGL) {
       this._render2DFallback(source, params, frameSeed, compareMode, splitPos);
@@ -614,7 +657,12 @@ export class ClaymationEngine {
     const textureAmt = (params.texture ?? 60) / 100;
     const relief = (params.relief ?? 66) / 100;
     const color = (params.color ?? 66) / 100;
-    const jitter = (params.jitter ?? 48) / 100;
+    let jitter = (params.jitter ?? 48) / 100;
+    // Automatically suppress synthetic camera wobble when strong stabilization + suppress jitter is active
+    if (stab && params.stabilizeEnabled && params.stabilizeSuppressJitter !== false) {
+      const stabFrac = (params.stabilizeLevel ?? 85) / 100;
+      jitter *= Math.max(0, 1.0 - stabFrac * 0.95);
+    }
     const miniature = (params.miniature ?? 48) / 100;
     const grayscale = params.grayscaleEnabled ? (params.grayscaleLevel ?? 100) / 100 : 0;
     const lineArt = params.lineArtEnabled ? (params.lineArtLevel ?? 75) / 100 : 0;
@@ -629,12 +677,31 @@ export class ClaymationEngine {
     gl.viewport(0, 0, w, h);
     gl.bindVertexArray(this.vao);
 
+    // Pass 0 (Optional): Sub-pixel GPU Stabilization Warp (srcTex -> fboStab)
+    let inputTex = this.srcTex;
+    if (stab && (Math.abs(stab.tx) > 1e-5 || Math.abs(stab.ty) > 1e-5 || Math.abs(stab.rot) > 1e-5 || Math.abs((stab.zoom || 1) - 1) > 1e-4)) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboStab);
+      gl.useProgram(this.stabProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+      gl.uniform1i(this.uS.tex, 0);
+      gl.uniform1f(this.uS.tx, stab.tx || 0);
+      gl.uniform1f(this.uS.ty, stab.ty || 0);
+      gl.uniform1f(this.uS.rot, stab.rot || 0);
+      gl.uniform1f(this.uS.zoom, stab.zoom || 1);
+      gl.uniform1f(this.uS.aspect, w / Math.max(1, h));
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      inputTex = this.fboTexStab;
+    }
+
     // Scale kernel step relative to resolution so clay smoothness looks consistent at 480p-1080p
     const resScale = Math.max(0.75, Math.min(2.2, Math.min(w, h) / 480));
 
-    // Pass 1A: Smooth Kuwahara Sculpting (srcTex -> fboA)
+    // Pass 1A: Smooth Kuwahara Sculpting (inputTex -> fboA)
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboA);
     gl.useProgram(this.kuwaharaProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, inputTex);
     gl.uniform1i(this.uK.tex, 0);
     gl.uniform2f(this.uK.texelSize, 1 / w, 1 / h);
     gl.uniform1f(this.uK.step, (0.85 + sculpt * 1.45) * resScale);
@@ -666,6 +733,10 @@ export class ClaymationEngine {
     gl.bindTexture(gl.TEXTURE_2D, sculptedTex);
     gl.uniform1i(this.uC.sculpted, 1);
 
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, inputTex);
+    gl.uniform1i(this.uC.stab, 2);
+
     gl.uniform2f(this.uC.texelSize, 1 / w, 1 / h);
     gl.uniform2f(this.uC.resolution, w, h);
     gl.uniform1f(this.uC.frameSeed, frameSeed);
@@ -691,7 +762,7 @@ export class ClaymationEngine {
     if (this.useWebGL && this.gl) {
       const gl = this.gl;
       const blank = new Uint8Array([0, 0, 0, 255]);
-      for (const tex of [this.srcTex, this.fboTexA, this.fboTexB]) {
+      for (const tex of [this.srcTex, this.fboTexStab, this.fboTexA, this.fboTexB]) {
         if (!tex) continue;
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, blank);
@@ -764,10 +835,11 @@ export class ClaymationEngine {
  * without needing a local video file on hand.
  */
 export class ProceduralDemoSource {
-  constructor(width = 720, height = 406, duration = 4.0) {
+  constructor(width = 720, height = 406, duration = 4.0, { shaky = false } = {}) {
     this.width = width & ~1;
     this.height = height & ~1;
     this.duration = duration;
+    this.shaky = shaky;
     this.canvas = document.createElement('canvas');
     this.canvas.width = this.width;
     this.canvas.height = this.height;
@@ -781,6 +853,20 @@ export class ProceduralDemoSource {
     const h = this.height;
     const phase = (t % this.duration) / this.duration;
     const tau = Math.PI * 2;
+
+    ctx.save();
+    if (this.shaky) {
+      // Simulate strong handheld walking camera shake (X/Y jolt + wrist roll)
+      const sx = (Math.sin(t * 7.3) * 0.55 + Math.sin(t * 17.1 + 1.2) * 0.45) * (w * 0.048);
+      const sy = (Math.cos(t * 9.1 + 0.6) * 0.55 + Math.sin(t * 14.7 + 2.4) * 0.45) * (h * 0.058);
+      const srot = (Math.sin(t * 6.4 + 0.9) * 0.6 + Math.cos(t * 13.3) * 0.4) * 0.045;
+      ctx.fillStyle = '#5a9bd4';
+      ctx.fillRect(0, 0, w, h);
+      ctx.translate(w * 0.5 + sx, h * 0.5 + sy);
+      ctx.rotate(srot);
+      ctx.scale(1.22, 1.22);
+      ctx.translate(-w * 0.5, -h * 0.5);
+    }
 
     // Warm sunlit sky gradient
     const sky = ctx.createLinearGradient(0, 0, 0, h * 0.72);
@@ -1017,6 +1103,7 @@ export class ProceduralDemoSource {
       ctx.fill();
     }
 
+    ctx.restore();
     return this.canvas;
   }
 

@@ -60,6 +60,9 @@
             <button type="button" class="btn btn-secondary" id="btn-load-demo">
               デモ映像で試す（4秒）
             </button>
+            <button type="button" class="btn btn-secondary" id="btn-load-shaky-demo">
+              手振れデモで試す
+            </button>
           </div>
           <p class="dropzone-note">
             ※ 動画は外部サーバーに送信されずブラウザ内のみで変換され、処理終了と同時に元動画データはメモリから完全削除されます。
@@ -186,13 +189,50 @@
         <div class="level-list" id="level-list" role="radiogroup" aria-label="クレイアニメ調レベル選択"></div>
       </div>
 
-      <!-- Style Conversion Options: Grayscale & Line Art -->
+      <!-- Style & Stabilization Options -->
       <div class="panel">
         <div class="section-heading">
-          <h2>3. スタイル変換オプション</h2>
+          <h2>3. 手振れ補正・スタイル変換</h2>
           <span class="meta" id="active-style-badge">通常カラー</span>
         </div>
         <div class="option-stack">
+          <div class="option-card" id="card-stabilize">
+            <div class="option-card-head">
+              <label class="option-toggle">
+                <input type="checkbox" id="chk-stabilize" />
+                <span>強力手振れ補正</span>
+              </label>
+              <span class="option-badge" id="val-stabilize">OFF</span>
+            </div>
+            <div class="option-slider-wrap">
+              <input type="range" id="slider-stabilize" min="0" max="100" step="1" value="90" aria-label="手振れ補正強度" />
+              <span class="slider-hint">補正強度（高レベルでジンバル級・三脚ロック級の強力補正）</span>
+            </div>
+            <div class="stab-subcontrols" id="stab-subcontrols">
+              <div class="stab-mode-row">
+                <label for="select-stabilize-mode">補正モード</label>
+                <select id="select-stabilize-mode">
+                  <option value="smooth" selected>強力スムーズ（歩き・パン対応）</option>
+                  <option value="lock">三脚ロック固定（カメラ完全固定）</option>
+                </select>
+              </div>
+              <div class="stab-checks">
+                <label>
+                  <input type="checkbox" id="chk-stabilize-zoom" checked />
+                  <span>黒縁を自動ズームでカット（推奨）</span>
+                </label>
+                <label>
+                  <input type="checkbox" id="chk-stabilize-suppress-jitter" checked />
+                  <span>手振れ補正時はコマ間ブレを自動抑制</span>
+                </label>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-analyze-stabilize" disabled>
+                手振れを事前解析してプレビュー反映
+              </button>
+              <div class="stab-stats hidden" id="stabilize-stats" role="status"></div>
+            </div>
+          </div>
+
           <div class="option-card" id="card-grayscale">
             <div class="option-card-head">
               <label class="option-toggle">

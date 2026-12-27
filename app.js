@@ -1,5 +1,6 @@
 import { CLAY_PRESETS, ClaymationEngine, ProceduralDemoSource } from './clay-engine.js';
 import { Mp4Muxer, pickVideoEncoderConfig, encodeAudioIntoMuxer } from './mp4-muxer.js';
+import { VideoStabilizer } from './stabilizer.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -11,6 +12,7 @@ const els = {
   fileInput: $('file-input'),
   btnPickFile: $('btn-pick-file'),
   btnLoadDemo: $('btn-load-demo'),
+  btnLoadShakyDemo: $('btn-load-shaky-demo'),
   uploadError: $('upload-error'),
 
   sourceVideo: $('source-video'),
@@ -46,6 +48,16 @@ const els = {
   activeLevelBadge: $('active-level-badge'),
   activeStyleBadge: $('active-style-badge'),
   btnResetLevel: $('btn-reset-level'),
+
+  cardStabilize: $('card-stabilize'),
+  chkStabilize: $('chk-stabilize'),
+  sliderStabilize: $('slider-stabilize'),
+  valStabilize: $('val-stabilize'),
+  selectStabilizeMode: $('select-stabilize-mode'),
+  chkStabilizeZoom: $('chk-stabilize-zoom'),
+  chkStabilizeSuppressJitter: $('chk-stabilize-suppress-jitter'),
+  btnAnalyzeStabilize: $('btn-analyze-stabilize'),
+  stabilizeStats: $('stabilize-stats'),
 
   cardGrayscale: $('card-grayscale'),
   chkGrayscale: $('chk-grayscale'),
@@ -97,11 +109,21 @@ const state = {
   isCustomTuned: false,
   params: {
     ...CLAY_PRESETS[2].params,
+    stabilizeEnabled: false,
+    stabilizeLevel: 90,
+    stabilizeMode: 'smooth',
+    stabilizeAutoZoom: true,
+    stabilizeSuppressJitter: true,
     grayscaleEnabled: false,
     grayscaleLevel: 100,
     lineArtEnabled: false,
     lineArtLevel: 75,
   },
+
+  stabilizeTransforms: [],
+  stabilizeAnalyzedFps: 0,
+  stabilizeStats: null,
+  isAnalyzingStab: false,
 
   compareMode: 1, // 1=split, 0=clay, 2=orig
   splitPos: 0.5,
@@ -120,6 +142,7 @@ const state = {
 };
 
 const previewEngine = new ClaymationEngine(els.previewCanvas);
+const stabilizer = new VideoStabilizer();
 
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) sec = 0;
@@ -195,7 +218,61 @@ function getGrayscaleStageLabel(level) {
   return `完全モノクロ ${level}%`;
 }
 
+function getStabilizeStageLabel(level, mode) {
+  if (mode === 'lock') return `三脚ロック ${level}%`;
+  if (level <= 40) return `軽め補正 ${level}%`;
+  if (level <= 75) return `強力補正 ${level}%`;
+  return `超強力補正 ${level}%`;
+}
+
+function recomputeStabilizeTransforms() {
+  if (!stabilizer.analyzed || !state.params.stabilizeEnabled || state.params.stabilizeLevel <= 0) {
+    state.stabilizeTransforms = [];
+    state.stabilizeStats = null;
+    els.stabilizeStats.classList.add('hidden');
+    return;
+  }
+  const solved = stabilizer.solveTransforms({
+    strength: state.params.stabilizeLevel,
+    mode: state.params.stabilizeMode,
+    autoZoom: state.params.stabilizeAutoZoom,
+  });
+  state.stabilizeTransforms = solved.transforms;
+  state.stabilizeStats = solved.stats;
+
+  const st = solved.stats;
+  els.stabilizeStats.textContent =
+    `ブレ低減: ${st.reductionPct}%（平均 ${st.avgBeforePx}px → ${st.residualPx}px / 最大ブレ ${st.maxShakePx}px）・自動ズーム ${st.autoZoom}x`;
+  els.stabilizeStats.classList.remove('hidden');
+}
+
+function getPreviewStabilizeTransform(t) {
+  if (!state.params.stabilizeEnabled || !stabilizer.analyzed || state.stabilizeTransforms.length === 0) {
+    return null;
+  }
+  const fps = state.stabilizeAnalyzedFps || state.params.fps;
+  const idx = Math.min(state.stabilizeTransforms.length - 1, Math.max(0, Math.floor(t * fps)));
+  return state.stabilizeTransforms[idx];
+}
+
 function syncStyleOptionsUI() {
+  const sOn = Boolean(state.params.stabilizeEnabled);
+  const sLv = state.params.stabilizeLevel;
+  const sMode = state.params.stabilizeMode;
+  els.chkStabilize.checked = sOn;
+  els.sliderStabilize.value = String(sLv);
+  els.selectStabilizeMode.value = sMode;
+  els.chkStabilizeZoom.checked = state.params.stabilizeAutoZoom;
+  els.chkStabilizeSuppressJitter.checked = state.params.stabilizeSuppressJitter;
+  els.cardStabilize.classList.toggle('is-enabled', sOn);
+  els.valStabilize.textContent = sOn ? getStabilizeStageLabel(sLv, sMode) : 'OFF';
+  els.btnAnalyzeStabilize.disabled = !state.sourceType || state.isConverting || state.isAnalyzingStab;
+  if (!state.isAnalyzingStab) {
+    els.btnAnalyzeStabilize.textContent = stabilizer.analyzed
+      ? '手振れを再解析してプレビュー更新'
+      : '手振れを事前解析してプレビュー反映';
+  }
+
   const gOn = Boolean(state.params.grayscaleEnabled);
   const gLv = state.params.grayscaleLevel;
   els.chkGrayscale.checked = gOn;
@@ -211,6 +288,7 @@ function syncStyleOptionsUI() {
   els.valLineArt.textContent = lOn ? getLineArtStageLabel(lLv) : 'OFF';
 
   const activeLabels = [];
+  if (sOn) activeLabels.push(sMode === 'lock' ? `三脚ロック${sLv}%` : `手振れ補正${sLv}%`);
   if (gOn) activeLabels.push(`モノクロ${gLv}%`);
   if (lOn) activeLabels.push(`線画${lLv}%`);
   els.activeStyleBadge.textContent = activeLabels.length > 0 ? activeLabels.join(' + ') : '通常カラー';
@@ -241,6 +319,11 @@ function selectLevel(levelId) {
   state.isCustomTuned = false;
   state.params = {
     ...preset.params,
+    stabilizeEnabled: state.params.stabilizeEnabled,
+    stabilizeLevel: state.params.stabilizeLevel,
+    stabilizeMode: state.params.stabilizeMode,
+    stabilizeAutoZoom: state.params.stabilizeAutoZoom,
+    stabilizeSuppressJitter: state.params.stabilizeSuppressJitter,
     grayscaleEnabled: state.params.grayscaleEnabled,
     grayscaleLevel: state.params.grayscaleLevel,
     lineArtEnabled: state.params.lineArtEnabled,
@@ -259,6 +342,43 @@ for (const [key, slider] of Object.entries(els.sliders)) {
     renderCurrentPreviewFrame(true);
   });
 }
+
+els.chkStabilize.addEventListener('change', () => {
+  state.params.stabilizeEnabled = els.chkStabilize.checked;
+  recomputeStabilizeTransforms();
+  syncStyleOptionsUI();
+  renderCurrentPreviewFrame(true);
+});
+
+els.sliderStabilize.addEventListener('input', () => {
+  const v = Number(els.sliderStabilize.value);
+  state.params.stabilizeLevel = v;
+  if (!state.params.stabilizeEnabled && v > 0) {
+    state.params.stabilizeEnabled = true;
+  }
+  recomputeStabilizeTransforms();
+  syncStyleOptionsUI();
+  renderCurrentPreviewFrame(true);
+});
+
+els.selectStabilizeMode.addEventListener('change', () => {
+  state.params.stabilizeMode = els.selectStabilizeMode.value;
+  if (!state.params.stabilizeEnabled) state.params.stabilizeEnabled = true;
+  recomputeStabilizeTransforms();
+  syncStyleOptionsUI();
+  renderCurrentPreviewFrame(true);
+});
+
+els.chkStabilizeZoom.addEventListener('change', () => {
+  state.params.stabilizeAutoZoom = els.chkStabilizeZoom.checked;
+  recomputeStabilizeTransforms();
+  renderCurrentPreviewFrame(true);
+});
+
+els.chkStabilizeSuppressJitter.addEventListener('change', () => {
+  state.params.stabilizeSuppressJitter = els.chkStabilizeSuppressJitter.checked;
+  renderCurrentPreviewFrame(true);
+});
 
 els.chkGrayscale.addEventListener('change', () => {
   state.params.grayscaleEnabled = els.chkGrayscale.checked;
@@ -387,6 +507,7 @@ function renderCurrentPreviewFrame(force = false) {
     previewEngine.render(frameSource, state.params, stopFrame, {
       compareMode: state.compareMode,
       splitPos: state.splitPos,
+      stabilizeTransform: getPreviewStabilizeTransform(state.isPlaying ? targetT : t),
     });
   }
 
@@ -539,22 +660,78 @@ async function loadVideoFile(file) {
   els.resultPanel.classList.add('hidden');
   els.previewPanel.classList.remove('hidden');
   els.btnConvert.disabled = false;
+  syncStyleOptionsUI();
 
   addAudit(`ローカルメモリに動画「${file.name}」(${formatBytes(file.size)})を読み込みました（外部送信なし）`);
   renderCurrentPreviewFrame(true);
   togglePlay();
 }
 
-function loadDemoVideo() {
+async function runStabilizationPreviewAnalysis() {
+  if (!state.sourceType || state.isConverting || state.isAnalyzingStab) return;
+  const wasPlaying = state.isPlaying;
+  stopPreviewLoop();
+
+  state.isAnalyzingStab = true;
+  state.params.stabilizeEnabled = true;
+  els.btnConvert.disabled = true;
+  els.btnChangeVideo.disabled = true;
+  els.btnAnalyzeStabilize.disabled = true;
+  els.btnAnalyzeStabilize.textContent = '手振れを解析中... 0%';
+  syncStyleOptionsUI();
+
+  const fps = state.params.fps;
+  const totalFrames = Math.max(1, Math.floor(state.sourceDuration * fps));
+
+  try {
+    await stabilizer.analyze({
+      frameCount: totalFrames,
+      fps,
+      width: state.sourceWidth,
+      height: state.sourceHeight,
+      getFrameAt: async (idx) => {
+        const t = idx / fps;
+        if (state.sourceType === 'demo' && state.demoSource) {
+          return state.demoSource.renderAt(t);
+        }
+        await seekVideoSafe(els.sourceVideo, t);
+        return els.sourceVideo;
+      },
+      onProgress: (p) => {
+        els.btnAnalyzeStabilize.textContent = `手振れを解析中... ${Math.round(p * 100)}%`;
+      },
+    });
+    state.stabilizeAnalyzedFps = fps;
+    recomputeStabilizeTransforms();
+    if (state.stabilizeStats) {
+      addAudit(
+        `手振れ事前解析が完了（ブレ低減 ${state.stabilizeStats.reductionPct}% / 平均 ${state.stabilizeStats.avgBeforePx}px → ${state.stabilizeStats.residualPx}px / 自動ズーム ${state.stabilizeStats.autoZoom}x）`,
+      );
+    }
+  } catch (err) {
+    if (err?.message !== '__CANCELLED__') {
+      showError(els.convertError, `手振れ解析エラー: ${err?.message || String(err)}`);
+    }
+  } finally {
+    state.isAnalyzingStab = false;
+    els.btnConvert.disabled = !state.sourceType;
+    els.btnChangeVideo.disabled = false;
+    syncStyleOptionsUI();
+    renderCurrentPreviewFrame(true);
+    if (wasPlaying && state.sourceType) togglePlay();
+  }
+}
+
+function loadDemoVideo({ shaky = false } = {}) {
   showError(els.uploadError, '');
   showError(els.convertError, '');
   purgeUploadedVideo(null, true);
   purgeOutputData(true);
 
-  const demo = new ProceduralDemoSource(720, 406, 4.0);
+  const demo = new ProceduralDemoSource(720, 406, 4.0, { shaky });
   state.sourceType = 'demo';
   state.demoSource = demo;
-  state.sourceName = 'demo_clay_scene.mp4';
+  state.sourceName = shaky ? 'demo_shaky_scene.mp4' : 'demo_clay_scene.mp4';
   state.sourceWidth = demo.width;
   state.sourceHeight = demo.height;
   state.sourceDuration = demo.duration;
@@ -564,7 +741,7 @@ function loadDemoVideo() {
   els.canvasViewport.style.aspectRatio = `${demo.width} / ${demo.height}`;
 
   updateSourceChips([
-    'デモ映像（プロシージャル）',
+    shaky ? '手振れデモ映像（強いブレ付き）' : 'デモ映像（プロシージャル）',
     `${demo.width}×${demo.height}`,
     `${demo.duration.toFixed(1)}秒`,
     'BGM付き',
@@ -575,9 +752,21 @@ function loadDemoVideo() {
   els.previewPanel.classList.remove('hidden');
   els.btnConvert.disabled = false;
 
-  addAudit('デモ映像（4秒・BGM付き）を生成しました。レベル変更でクレイ調の変化を比較できます。');
-  renderCurrentPreviewFrame(true);
-  togglePlay();
+  if (shaky) {
+    state.params.stabilizeEnabled = true;
+    state.params.stabilizeLevel = 90;
+    syncStyleOptionsUI();
+    addAudit('強い手振れ付きのデモ映像を生成しました。手振れ解析を自動実行してBefore/After比較します。');
+    renderCurrentPreviewFrame(true);
+    runStabilizationPreviewAnalysis().then(() => {
+      if (state.sourceType && !state.isPlaying) togglePlay();
+    });
+  } else {
+    syncStyleOptionsUI();
+    addAudit('デモ映像（4秒・BGM付き）を生成しました。レベル変更でクレイ調の変化を比較できます。');
+    renderCurrentPreviewFrame(true);
+    togglePlay();
+  }
 }
 
 /* ---------- Strict Automatic Data Deletion ---------- */
@@ -613,15 +802,24 @@ function purgeUploadedVideo(reason = '処理終了に伴いアップロード元
     state.demoSource = null;
   }
 
-  // 5. Purge GPU VRAM textures and clear preview canvas
+  // 5. Wipe stabilization motion trajectories & stats
+  stabilizer.wipe();
+  state.stabilizeTransforms = [];
+  state.stabilizeAnalyzedFps = 0;
+  state.stabilizeStats = null;
+  els.stabilizeStats.classList.add('hidden');
+  els.stabilizeStats.textContent = '';
+
+  // 6. Purge GPU VRAM textures and clear preview canvas
   previewEngine.purgeGPUMemory();
 
   state.sourceType = null;
   els.btnConvert.disabled = true;
+  syncStyleOptionsUI();
 
   if (hadSource && !silent) {
     const label = deletedName ? `「${deletedName}」` : '元動画';
-    addAudit(`${reason}（${label}: File参照・ObjectURL・GPUテクスチャ・デコードバッファを完全消去）`, 'deleted');
+    addAudit(`${reason}（${label}: File参照・ObjectURL・手振れ解析データ・GPUテクスチャ・デコードバッファを完全消去）`, 'deleted');
   }
 }
 
@@ -728,6 +926,14 @@ async function convertToClayMp4() {
   const presetTag = `lv${state.selectedLevelId}`;
   const styleTags = [];
   const styleDesc = [];
+  const useStab = Boolean(state.params.stabilizeEnabled && state.params.stabilizeLevel > 0);
+  if (useStab) {
+    const mTag = state.params.stabilizeMode === 'lock' ? 'lock' : 'stab';
+    styleTags.push(`${mTag}${state.params.stabilizeLevel}`);
+    styleDesc.push(state.params.stabilizeMode === 'lock'
+      ? `三脚ロック手振れ補正${state.params.stabilizeLevel}%`
+      : `強力手振れ補正${state.params.stabilizeLevel}%`);
+  }
   if (state.params.grayscaleEnabled && state.params.grayscaleLevel > 0) {
     styleTags.push(`gray${state.params.grayscaleLevel}`);
     styleDesc.push(`グレースケール${state.params.grayscaleLevel}%`);
@@ -750,6 +956,7 @@ async function convertToClayMp4() {
   let encoderError = null;
   let conversionSucceeded = false;
   let audioIncluded = false;
+  let exportStabTransforms = null;
 
   try {
     const videoConfig = await pickVideoEncoderConfig(exportW, exportH, fps);
@@ -760,11 +967,47 @@ async function convertToClayMp4() {
     const styleNote = styleDesc.length > 0 ? ` / ${styleDesc.join('・')}` : '';
     addAudit(`クレイアニメ変換を開始（Lv.${state.selectedLevelId}${styleNote} / ${exportW}×${exportH} / ${fps}fps / 全${totalFrames}フレーム）`);
 
+    // Pass 1 (Optional): Motion analysis for Strong Video Stabilization
+    if (useStab) {
+      const needAnalyze = !stabilizer.analyzed || state.stabilizeAnalyzedFps !== fps || stabilizer.frameCount !== totalFrames;
+      if (needAnalyze) {
+        setProgress(4, '手振れ軌道を解析中...', '全フレームのカメラ動きを推定しています');
+        await stabilizer.analyze({
+          frameCount: totalFrames,
+          fps,
+          width: state.sourceWidth,
+          height: state.sourceHeight,
+          getFrameAt: async (idx) => {
+            const t = idx / fps;
+            if (state.sourceType === 'demo' && state.demoSource) {
+              return state.demoSource.renderAt(t);
+            }
+            await seekVideoSafe(els.sourceVideo, t);
+            return els.sourceVideo;
+          },
+          onProgress: (p) => {
+            setProgress(4 + p * 18, `手振れ軌道を解析中... (${Math.round(p * 100)}%)`, 'マルチパッチ動き推定でカメラブレを検出しています');
+          },
+          shouldCancel: () => state.cancelRequested,
+        });
+        state.stabilizeAnalyzedFps = fps;
+      }
+      const solved = stabilizer.solveTransforms({
+        strength: state.params.stabilizeLevel,
+        mode: state.params.stabilizeMode,
+        autoZoom: state.params.stabilizeAutoZoom,
+      });
+      exportStabTransforms = solved.transforms;
+      addAudit(
+        `手振れ補正を適用（ブレ低減 ${solved.stats.reductionPct}% / 平均 ${solved.stats.avgBeforePx}px → ${solved.stats.residualPx}px / 自動ズーム ${solved.stats.autoZoom}x）`,
+      );
+    }
+
     muxer = new Mp4Muxer({ width: exportW, height: exportH, fps });
 
     // Optional audio decode & encode before deleting source
     if (els.chkAudio.checked) {
-      setProgress(5, '音声トラックを準備中...', '元動画から音声を抽出しています');
+      setProgress(useStab ? 24 : 5, '音声トラックを準備中...', '元動画から音声を抽出しています');
       decodedAudio = await decodeSourceAudio();
     }
 
@@ -778,6 +1021,8 @@ async function convertToClayMp4() {
 
     const keyInterval = Math.max(1, Math.round(fps * 2));
     const startedAt = performance.now();
+    const renderStartPct = useStab ? 26 : 8;
+    const renderSpanPct = 86 - renderStartPct;
 
     for (let i = 0; i < totalFrames; i++) {
       if (state.cancelRequested) {
@@ -797,10 +1042,11 @@ async function convertToClayMp4() {
         frameSource = els.sourceVideo;
       }
 
+      const stabTransform = exportStabTransforms ? exportStabTransforms[i] : null;
       // Render pure full-frame claymation (compareMode: 0)
-      exportEngine.render(frameSource, state.params, i, { compareMode: 0 });
+      exportEngine.render(frameSource, state.params, i, { compareMode: 0, stabilizeTransform: stabTransform });
       // Also mirror progress frame onto preview canvas
-      previewEngine.render(frameSource, state.params, i, { compareMode: 0 });
+      previewEngine.render(frameSource, state.params, i, { compareMode: 0, stabilizeTransform: stabTransform });
 
       // Backpressure wait so encoder queue stays bounded
       while (videoEncoder.encodeQueueSize > 6 && !encoderError && !state.cancelRequested) {
@@ -814,7 +1060,7 @@ async function convertToClayMp4() {
       videoEncoder.encode(vf, { keyFrame: i % keyInterval === 0 });
       vf.close();
 
-      const progressPct = 8 + ((i + 1) / totalFrames) * 77;
+      const progressPct = renderStartPct + ((i + 1) / totalFrames) * renderSpanPct;
       const elapsedSec = (performance.now() - startedAt) / 1000;
       const etaSec = i > 0 ? Math.max(0, (elapsedSec / (i + 1)) * (totalFrames - i - 1)) : 0;
       setProgress(
@@ -918,7 +1164,16 @@ els.btnPickFile.addEventListener('click', (e) => {
 
 els.btnLoadDemo.addEventListener('click', (e) => {
   e.stopPropagation();
-  loadDemoVideo();
+  loadDemoVideo({ shaky: false });
+});
+
+els.btnLoadShakyDemo.addEventListener('click', (e) => {
+  e.stopPropagation();
+  loadDemoVideo({ shaky: true });
+});
+
+els.btnAnalyzeStabilize.addEventListener('click', () => {
+  runStabilizationPreviewAnalysis();
 });
 
 els.dropzone.addEventListener('click', () => els.fileInput.click());
