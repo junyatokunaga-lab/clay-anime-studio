@@ -182,6 +182,8 @@ uniform float u_relief;
 uniform float u_color;
 uniform float u_jitter;
 uniform float u_miniature;
+uniform float u_grayscale;
+uniform float u_lineArt;
 uniform float u_splitPos;
 uniform int u_compareMode; // 0 = clay full, 1 = split before/after, 2 = original only
 
@@ -383,6 +385,49 @@ void main() {
 
   lit = clamp(lit, 0.0, 1.0);
 
+  // Optional Line Art conversion (multi-channel Sobel on sculpted clay for clean ink contours)
+  if (u_lineArt > 0.005) {
+    vec2 sl = u_texelSize * mix(1.0, 1.85, u_lineArt);
+    vec3 lTL = texture(u_sculpted, clamp(uv + vec2(-sl.x,  sl.y), vec2(0.001), vec2(0.999))).rgb;
+    vec3 lTC = texture(u_sculpted, clamp(uv + vec2( 0.0,  sl.y), vec2(0.001), vec2(0.999))).rgb;
+    vec3 lTR = texture(u_sculpted, clamp(uv + vec2( sl.x,  sl.y), vec2(0.001), vec2(0.999))).rgb;
+    vec3 lML = texture(u_sculpted, clamp(uv + vec2(-sl.x,  0.0), vec2(0.001), vec2(0.999))).rgb;
+    vec3 lMR = texture(u_sculpted, clamp(uv + vec2( sl.x,  0.0), vec2(0.001), vec2(0.999))).rgb;
+    vec3 lBL = texture(u_sculpted, clamp(uv + vec2(-sl.x, -sl.y), vec2(0.001), vec2(0.999))).rgb;
+    vec3 lBC = texture(u_sculpted, clamp(uv + vec2( 0.0, -sl.y), vec2(0.001), vec2(0.999))).rgb;
+    vec3 lBR = texture(u_sculpted, clamp(uv + vec2( sl.x, -sl.y), vec2(0.001), vec2(0.999))).rgb;
+
+    vec3 lGx = (lTR + 2.0 * lMR + lBR) - (lTL + 2.0 * lML + lBL);
+    vec3 lGy = (lTL + 2.0 * lTC + lTR) - (lBL + 2.0 * lBC + lBR);
+    float edgeColor = length(vec2(length(lGx), length(lGy)));
+    float edgeLuma = length(vec2(luma(lGx), luma(lGy)));
+    float edge = max(edgeColor * 0.72, edgeLuma * 1.15);
+
+    float lo = mix(0.24, 0.075, u_lineArt);
+    float hi = mix(0.58, 0.23, u_lineArt);
+    float lineMask = smoothstep(lo, hi, edge);
+
+    float paperGrain = mix(0.95, 1.02, hCenter);
+    vec3 paperCol = vec3(0.968, 0.955, 0.928) * paperGrain;
+    float shadowTone = smoothstep(0.56, 0.08, luma(lit));
+    vec3 sketchPaper = paperCol * (1.0 - shadowTone * 0.22 * mix(0.84, 1.0, hCenter) * (1.0 - 0.35 * u_lineArt));
+
+    float paperMix = smoothstep(0.26, 0.88, u_lineArt);
+    vec3 baseFill = mix(lit, sketchPaper, paperMix);
+    vec3 inkCol = vec3(0.10, 0.095, 0.09);
+    lit = mix(baseFill, inkCol, lineMask * mix(0.60, 0.98, u_lineArt));
+  }
+
+  // Optional Grayscale conversion (adjustable monochrome intensity with subtle sculptural contrast)
+  if (u_grayscale > 0.005) {
+    float gray = dot(lit, vec3(0.2126, 0.7152, 0.0722));
+    float sCurve = smoothstep(0.0, 1.0, gray);
+    float mono = mix(gray, sCurve, 0.22 * u_grayscale);
+    lit = mix(lit, vec3(mono), u_grayscale);
+  }
+
+  lit = clamp(lit, 0.0, 1.0);
+
   // Subtle split divider line when in Before/After preview mode
   if (u_compareMode == 1) {
     float pxDist = abs(v_uv.x - u_splitPos) * u_resolution.x;
@@ -517,6 +562,8 @@ export class ClaymationEngine {
       color: gl.getUniformLocation(this.clayProg, 'u_color'),
       jitter: gl.getUniformLocation(this.clayProg, 'u_jitter'),
       miniature: gl.getUniformLocation(this.clayProg, 'u_miniature'),
+      grayscale: gl.getUniformLocation(this.clayProg, 'u_grayscale'),
+      lineArt: gl.getUniformLocation(this.clayProg, 'u_lineArt'),
       splitPos: gl.getUniformLocation(this.clayProg, 'u_splitPos'),
       compareMode: gl.getUniformLocation(this.clayProg, 'u_compareMode'),
     };
@@ -547,7 +594,7 @@ export class ClaymationEngine {
   /**
    * Render one video/canvas frame through the claymation shader pipeline.
    * @param {HTMLVideoElement|HTMLCanvasElement|ImageBitmap} source
-   * @param {object} params { sculpt, texture, relief, color, jitter, miniature } (0-100)
+   * @param {object} params { sculpt, texture, relief, color, jitter, miniature, grayscaleEnabled, grayscaleLevel, lineArtEnabled, lineArtLevel }
    * @param {number} frameSeed Stop-motion frame index (drives clay boil & jitter)
    * @param {object} options { compareMode: 0|1|2, splitPos: 0..1 }
    */
@@ -569,6 +616,8 @@ export class ClaymationEngine {
     const color = (params.color ?? 66) / 100;
     const jitter = (params.jitter ?? 48) / 100;
     const miniature = (params.miniature ?? 48) / 100;
+    const grayscale = params.grayscaleEnabled ? (params.grayscaleLevel ?? 100) / 100 : 0;
+    const lineArt = params.lineArtEnabled ? (params.lineArtLevel ?? 75) / 100 : 0;
 
     // Upload current video frame to GPU
     gl.activeTexture(gl.TEXTURE0);
@@ -605,7 +654,7 @@ export class ClaymationEngine {
       sculptedTex = this.fboTexB;
     }
 
-    // Pass 2: Final Clay Shading, Relief, Fingerprint Boil, Plasticine Color & Miniature Bokeh
+    // Pass 2: Final Clay Shading, Relief, Fingerprint Boil, Plasticine Color, Line Art & Grayscale
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.useProgram(this.clayProg);
 
@@ -626,6 +675,8 @@ export class ClaymationEngine {
     gl.uniform1f(this.uC.color, color);
     gl.uniform1f(this.uC.jitter, jitter);
     gl.uniform1f(this.uC.miniature, miniature);
+    gl.uniform1f(this.uC.grayscale, grayscale);
+    gl.uniform1f(this.uC.lineArt, lineArt);
     gl.uniform1f(this.uC.splitPos, splitPos);
     gl.uniform1i(this.uC.compareMode, compareMode);
 
@@ -663,16 +714,43 @@ export class ClaymationEngine {
     ctx.drawImage(source, 0, 0, w, h);
     if (compareMode !== 2) {
       const img = ctx.getImageData(0, 0, w, h);
+      const src = new Uint8ClampedArray(img.data);
       const d = img.data;
       const levels = Math.max(5, Math.round(18 - (params.color / 100) * 11));
       const splitX = compareMode === 1 ? Math.floor(w * splitPos) : 0;
+      const grayAmt = params.grayscaleEnabled ? (params.grayscaleLevel ?? 100) / 100 : 0;
+      const lineAmt = params.lineArtEnabled ? (params.lineArtLevel ?? 75) / 100 : 0;
+
       for (let y = 0; y < h; y++) {
         for (let x = splitX; x < w; x++) {
           const i = (y * w + x) * 4;
           const n = ((Math.sin(x * 0.35 + frameSeed * 1.7) * Math.cos(y * 0.35 + frameSeed)) * 10) * (params.texture / 100);
-          d[i] = Math.min(255, Math.max(0, Math.round((d[i] / 255) * levels) / levels * 255 + n + 6));
-          d[i + 1] = Math.min(255, Math.max(0, Math.round((d[i + 1] / 255) * levels) / levels * 255 + n + 2));
-          d[i + 2] = Math.min(255, Math.max(0, Math.round((d[i + 2] / 255) * levels) / levels * 255 + n - 4));
+          let r = Math.min(255, Math.max(0, Math.round((src[i] / 255) * levels) / levels * 255 + n + 6));
+          let g = Math.min(255, Math.max(0, Math.round((src[i + 1] / 255) * levels) / levels * 255 + n + 2));
+          let b = Math.min(255, Math.max(0, Math.round((src[i + 2] / 255) * levels) / levels * 255 + n - 4));
+
+          if (lineAmt > 0.005 && x > 0 && y > 0) {
+            const leftIdx = (y * w + (x - 1)) * 4;
+            const upIdx = ((y - 1) * w + x) * 4;
+            const diff = Math.abs(src[i] - src[leftIdx]) + Math.abs(src[i + 1] - src[leftIdx + 1]) + Math.abs(src[i + 2] - src[leftIdx + 2])
+              + Math.abs(src[i] - src[upIdx]) + Math.abs(src[i + 1] - src[upIdx + 1]) + Math.abs(src[i + 2] - src[upIdx + 2]);
+            const edge = Math.min(1, Math.max(0, (diff / 255 - (0.35 - lineAmt * 0.22)) * 2.5));
+            const paperMix = Math.min(1, Math.max(0, (lineAmt - 0.25) / 0.65));
+            r = (r * (1 - paperMix) + 246 * paperMix) * (1 - edge) + 26 * edge;
+            g = (g * (1 - paperMix) + 243 * paperMix) * (1 - edge) + 24 * edge;
+            b = (b * (1 - paperMix) + 236 * paperMix) * (1 - edge) + 22 * edge;
+          }
+
+          if (grayAmt > 0.005) {
+            const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            r = r * (1 - grayAmt) + lum * grayAmt;
+            g = g * (1 - grayAmt) + lum * grayAmt;
+            b = b * (1 - grayAmt) + lum * grayAmt;
+          }
+
+          d[i] = r;
+          d[i + 1] = g;
+          d[i + 2] = b;
         }
       }
       ctx.putImageData(img, 0, 0);

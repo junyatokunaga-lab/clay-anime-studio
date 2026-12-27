@@ -696,6 +696,84 @@ select {
   color: var(--text-muted);
 }
 
+/* Style Options (Grayscale / Line Art) */
+.option-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.option-card {
+  border: 1.5px solid var(--border-soft);
+  border-radius: 13px;
+  padding: 12px 14px;
+  background: #fbf8f3;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.option-card.is-enabled {
+  border-color: var(--clay-primary);
+  background: var(--clay-primary-soft);
+}
+
+.option-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.option-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  font-size: 0.86rem;
+  font-weight: 800;
+}
+
+.option-toggle input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--clay-primary);
+  cursor: pointer;
+}
+
+.option-badge {
+  font-size: 0.74rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.option-card.is-enabled .option-badge {
+  background: rgba(201, 82, 50, 0.16);
+  color: var(--clay-primary-hover);
+}
+
+.option-slider-wrap {
+  margin-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  opacity: 0.55;
+  transition: opacity 0.16s ease;
+}
+
+.option-card.is-enabled .option-slider-wrap {
+  opacity: 1;
+}
+
+.option-slider-wrap input[type="range"] {
+  width: 100%;
+  accent-color: var(--clay-primary);
+  cursor: pointer;
+  margin: 0;
+}
+
 /* Export Settings */
 .setting-row {
   display: flex;

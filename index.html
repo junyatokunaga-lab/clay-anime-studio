@@ -186,10 +186,47 @@
         <div class="level-list" id="level-list" role="radiogroup" aria-label="クレイアニメ調レベル選択"></div>
       </div>
 
+      <!-- Style Conversion Options: Grayscale & Line Art -->
+      <div class="panel">
+        <div class="section-heading">
+          <h2>3. スタイル変換オプション</h2>
+          <span class="meta" id="active-style-badge">通常カラー</span>
+        </div>
+        <div class="option-stack">
+          <div class="option-card" id="card-grayscale">
+            <div class="option-card-head">
+              <label class="option-toggle">
+                <input type="checkbox" id="chk-grayscale" />
+                <span>グレースケール変換</span>
+              </label>
+              <span class="option-badge" id="val-grayscale">OFF</span>
+            </div>
+            <div class="option-slider-wrap">
+              <input type="range" id="slider-grayscale" min="0" max="100" step="1" value="100" aria-label="モノクロ度合いレベル" />
+              <span class="slider-hint">モノクロ度合い（0%：カラー ↔ 100%：完全モノクロ）</span>
+            </div>
+          </div>
+
+          <div class="option-card" id="card-lineart">
+            <div class="option-card-head">
+              <label class="option-toggle">
+                <input type="checkbox" id="chk-lineart" />
+                <span>線画変換</span>
+              </label>
+              <span class="option-badge" id="val-lineart">OFF</span>
+            </div>
+            <div class="option-slider-wrap">
+              <input type="range" id="slider-lineart" min="0" max="100" step="1" value="75" aria-label="線画レベル" />
+              <span class="slider-hint">線画レベル（低：輪郭強調 ／ 中：淡彩スケッチ ／ 高：本格線画）</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Fine-tuning Sliders -->
       <div class="panel">
         <div class="section-heading">
-          <h2>3. エフェクト詳細調整</h2>
+          <h2>4. エフェクト詳細調整</h2>
           <button type="button" class="btn btn-ghost" id="btn-reset-level">レベル標準に戻す</button>
         </div>
         <div class="sliders-grid">
@@ -261,7 +298,7 @@
       <!-- Export & Auto-Delete Controls -->
       <div class="panel">
         <div class="section-heading">
-          <h2>4. MP4書き出し設定</h2>
+          <h2>5. MP4書き出し設定</h2>
         </div>
 
         <div class="setting-row">

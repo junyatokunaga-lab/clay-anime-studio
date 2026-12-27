@@ -44,7 +44,18 @@ const els = {
 
   levelList: $('level-list'),
   activeLevelBadge: $('active-level-badge'),
+  activeStyleBadge: $('active-style-badge'),
   btnResetLevel: $('btn-reset-level'),
+
+  cardGrayscale: $('card-grayscale'),
+  chkGrayscale: $('chk-grayscale'),
+  sliderGrayscale: $('slider-grayscale'),
+  valGrayscale: $('val-grayscale'),
+
+  cardLineArt: $('card-lineart'),
+  chkLineArt: $('chk-lineart'),
+  sliderLineArt: $('slider-lineart'),
+  valLineArt: $('val-lineart'),
 
   sliders: {
     fps: $('slider-fps'),
@@ -84,7 +95,13 @@ const state = {
 
   selectedLevelId: 3,
   isCustomTuned: false,
-  params: { ...CLAY_PRESETS[2].params },
+  params: {
+    ...CLAY_PRESETS[2].params,
+    grayscaleEnabled: false,
+    grayscaleLevel: 100,
+    lineArtEnabled: false,
+    lineArtLevel: 75,
+  },
 
   compareMode: 1, // 1=split, 0=clay, 2=orig
   splitPos: 0.5,
@@ -165,6 +182,44 @@ function renderLevelCards() {
   }
 }
 
+function getLineArtStageLabel(level) {
+  if (level <= 35) return `輪郭強調 ${level}%`;
+  if (level <= 75) return `淡彩スケッチ ${level}%`;
+  return `本格線画 ${level}%`;
+}
+
+function getGrayscaleStageLabel(level) {
+  if (level === 0) return '0%';
+  if (level <= 40) return `淡いモノクロ ${level}%`;
+  if (level <= 80) return `ヴィンテージ ${level}%`;
+  return `完全モノクロ ${level}%`;
+}
+
+function syncStyleOptionsUI() {
+  const gOn = Boolean(state.params.grayscaleEnabled);
+  const gLv = state.params.grayscaleLevel;
+  els.chkGrayscale.checked = gOn;
+  els.sliderGrayscale.value = String(gLv);
+  els.cardGrayscale.classList.toggle('is-enabled', gOn);
+  els.valGrayscale.textContent = gOn ? getGrayscaleStageLabel(gLv) : 'OFF';
+
+  const lOn = Boolean(state.params.lineArtEnabled);
+  const lLv = state.params.lineArtLevel;
+  els.chkLineArt.checked = lOn;
+  els.sliderLineArt.value = String(lLv);
+  els.cardLineArt.classList.toggle('is-enabled', lOn);
+  els.valLineArt.textContent = lOn ? getLineArtStageLabel(lLv) : 'OFF';
+
+  const activeLabels = [];
+  if (gOn) activeLabels.push(`モノクロ${gLv}%`);
+  if (lOn) activeLabels.push(`線画${lLv}%`);
+  els.activeStyleBadge.textContent = activeLabels.length > 0 ? activeLabels.join(' + ') : '通常カラー';
+
+  if (state.compareMode !== 2) {
+    els.pillRight.textContent = activeLabels.length > 0 ? `クレイ（${activeLabels.join('・')}）` : 'クレイアニメ調';
+  }
+}
+
 function syncSlidersUI() {
   for (const key of Object.keys(els.sliders)) {
     const v = state.params[key];
@@ -176,6 +231,7 @@ function syncSlidersUI() {
   els.activeLevelBadge.textContent = state.isCustomTuned
     ? `${preset ? preset.shortName : 'カスタム'}（調整済）`
     : (preset ? preset.name : 'カスタム');
+  syncStyleOptionsUI();
 }
 
 function selectLevel(levelId) {
@@ -183,7 +239,13 @@ function selectLevel(levelId) {
   if (!preset) return;
   state.selectedLevelId = levelId;
   state.isCustomTuned = false;
-  state.params = { ...preset.params };
+  state.params = {
+    ...preset.params,
+    grayscaleEnabled: state.params.grayscaleEnabled,
+    grayscaleLevel: state.params.grayscaleLevel,
+    lineArtEnabled: state.params.lineArtEnabled,
+    lineArtLevel: state.params.lineArtLevel,
+  };
   renderLevelCards();
   syncSlidersUI();
   renderCurrentPreviewFrame(true);
@@ -198,6 +260,38 @@ for (const [key, slider] of Object.entries(els.sliders)) {
   });
 }
 
+els.chkGrayscale.addEventListener('change', () => {
+  state.params.grayscaleEnabled = els.chkGrayscale.checked;
+  syncStyleOptionsUI();
+  renderCurrentPreviewFrame(true);
+});
+
+els.sliderGrayscale.addEventListener('input', () => {
+  const v = Number(els.sliderGrayscale.value);
+  state.params.grayscaleLevel = v;
+  if (!state.params.grayscaleEnabled && v > 0) {
+    state.params.grayscaleEnabled = true;
+  }
+  syncStyleOptionsUI();
+  renderCurrentPreviewFrame(true);
+});
+
+els.chkLineArt.addEventListener('change', () => {
+  state.params.lineArtEnabled = els.chkLineArt.checked;
+  syncStyleOptionsUI();
+  renderCurrentPreviewFrame(true);
+});
+
+els.sliderLineArt.addEventListener('input', () => {
+  const v = Number(els.sliderLineArt.value);
+  state.params.lineArtLevel = v;
+  if (!state.params.lineArtEnabled && v > 0) {
+    state.params.lineArtEnabled = true;
+  }
+  syncStyleOptionsUI();
+  renderCurrentPreviewFrame(true);
+});
+
 els.btnResetLevel.addEventListener('click', () => selectLevel(state.selectedLevelId));
 
 /* ---------- Compare Mode & Split Handle ---------- */
@@ -210,14 +304,12 @@ function updateCompareMode(mode) {
   els.splitHandle.classList.toggle('hidden', !isSplit);
   els.pillLeft.classList.toggle('hidden', mode === 0);
   els.pillRight.classList.toggle('hidden', mode === 2);
-  if (mode === 0) {
-    els.pillRight.textContent = 'クレイアニメ調';
-  } else if (mode === 1) {
+  if (mode === 1) {
     els.pillLeft.textContent = '元動画';
-    els.pillRight.textContent = 'クレイアニメ調';
-  } else {
+  } else if (mode === 2) {
     els.pillLeft.textContent = '元動画';
   }
+  syncStyleOptionsUI();
   renderCurrentPreviewFrame(true);
 }
 
@@ -634,7 +726,18 @@ async function convertToClayMp4() {
   const frameDurationUs = Math.round(1_000_000 / fps);
   const baseName = (state.sourceName || 'video').replace(/\.[^.]+$/, '');
   const presetTag = `lv${state.selectedLevelId}`;
-  const outFilename = `${baseName}_clay_${presetTag}.mp4`;
+  const styleTags = [];
+  const styleDesc = [];
+  if (state.params.grayscaleEnabled && state.params.grayscaleLevel > 0) {
+    styleTags.push(`gray${state.params.grayscaleLevel}`);
+    styleDesc.push(`グレースケール${state.params.grayscaleLevel}%`);
+  }
+  if (state.params.lineArtEnabled && state.params.lineArtLevel > 0) {
+    styleTags.push(`line${state.params.lineArtLevel}`);
+    styleDesc.push(`線画${state.params.lineArtLevel}%`);
+  }
+  const styleSuffix = styleTags.length > 0 ? `_${styleTags.join('_')}` : '';
+  const outFilename = `${baseName}_clay_${presetTag}${styleSuffix}.mp4`;
 
   // Dedicated offscreen canvas & WebGL2 engine for export so split UI never leaks into output
   const exportCanvas = document.createElement('canvas');
@@ -654,7 +757,8 @@ async function convertToClayMp4() {
       throw new Error('このブラウザではWebCodecs H.264 MP4エンコードがサポートされていません。最新のChrome / Edge / Safariをご利用ください。');
     }
 
-    addAudit(`クレイアニメ変換を開始（Lv.${state.selectedLevelId} / ${exportW}×${exportH} / ${fps}fps / 全${totalFrames}フレーム）`);
+    const styleNote = styleDesc.length > 0 ? ` / ${styleDesc.join('・')}` : '';
+    addAudit(`クレイアニメ変換を開始（Lv.${state.selectedLevelId}${styleNote} / ${exportW}×${exportH} / ${fps}fps / 全${totalFrames}フレーム）`);
 
     muxer = new Mp4Muxer({ width: exportW, height: exportH, fps });
 
